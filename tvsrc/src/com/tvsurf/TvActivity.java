@@ -1,6 +1,14 @@
 package com.tvsurf;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.SharedPreferences;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -26,7 +34,8 @@ public class TvActivity extends Activity {
     private static final int REQ_VPN = 71;
     private final Handler h = new Handler();
     private TextView status, detail, hint;
-    private Button toggle;
+    private Button toggle, serverBtn;
+    private static final String[] CODES = {"XX","US","AR","AU","AT","BE","BH","BG","BR","KH","CA","CL","CO","CZ","DK","EE","FI","FR","DE","GR","HK","HU","IN","IS","ID","IQ","IE","IL","IT","JP","KZ","LV","LT","MY","MM","MX","MD","NP","NL","NO","OM","PK","PH","PL","PT","QA","RO","RU","SA","RS","SG","SK","ZA","KR","ES","SE","CH","TH","TR","UA","AE","GB","VN"};
     private boolean pendingConnect;
     private long connectingSince;
 
@@ -61,12 +70,26 @@ public class TvActivity extends Activity {
             @Override public void onClick(View v) { onToggle(); }
         });
 
+        serverBtn = new Button(this);
+        serverBtn.setAllCaps(false);
+        serverBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
+        serverBtn.setTextColor(Color.WHITE);
+        serverBtn.setFocusable(true);
+        serverBtn.setFocusableInTouchMode(true);
+        serverBtn.setBackground(buttonBg());
+        serverBtn.setPadding(dp(40), dp(12), dp(40), dp(12));
+        serverBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showServers(); }
+        });
         root.addView(title, lp(0, 0, 0, 24));
         root.addView(status, lp(0, 0, 0, 12));
         root.addView(detail, lp(0, 0, 0, 36));
         LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(dp(420), ViewGroup.LayoutParams.WRAP_CONTENT);
         bl.bottomMargin = dp(36);
         root.addView(toggle, bl);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(dp(420), ViewGroup.LayoutParams.WRAP_CONTENT);
+        sl.bottomMargin = dp(28);
+        root.addView(serverBtn, sl);
         root.addView(hint, lp(0, 0, 0, 0));
         setContentView(root);
         toggle.requestFocus();
@@ -136,6 +159,70 @@ public class TvActivity extends Activity {
         }
     }
 
+    private String countryName(String code) {
+        if ("XX".equals(code)) return "Automatic (best available)";
+        return new Locale("", code).getDisplayCountry(Locale.ENGLISH);
+    }
+
+    private boolean isFree(String code) { return "XX".equals(code) || "US".equals(code); }
+
+    private String currentName() {
+        String e = UltraVpnService.E;
+        if (e == null || e.length() == 0) return "Automatic (best available)";
+        return countryName(e);
+    }
+
+    private void showServers() {
+        final List<String> codes = new ArrayList<String>();
+        for (int i = 2; i < CODES.length; i++) codes.add(CODES[i]);
+        Collections.sort(codes, new Comparator<String>() {
+            @Override public int compare(String a, String b) { return countryName(a).compareTo(countryName(b)); }
+        });
+        codes.add(0, "US");
+        codes.add(0, "XX");
+        final String[] labels = new String[codes.size()];
+        int checked = 0;
+        String cur = UltraVpnService.E == null || UltraVpnService.E.length() == 0 ? "XX" : UltraVpnService.E;
+        for (int i = 0; i < labels.length; i++) {
+            String c = codes.get(i);
+            labels[i] = countryName(c) + (isFree(c) || UltraVpnService.D ? "" : "   (Premium)");
+            if (c.equals(cur)) checked = i;
+        }
+        AlertDialog d = new AlertDialog.Builder(this)
+            .setTitle("Choose server location")
+            .setSingleChoiceItems(labels, checked, new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dlg, int which) {
+                    String c = codes.get(which);
+                    if (!isFree(c) && !UltraVpnService.D) {
+                        Toast.makeText(TvActivity.this, countryName(c) + " is a Premium location in the original app and is not unlocked here", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    dlg.dismiss();
+                    applyCountry(c);
+                }
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        d.show();
+        d.getListView().setSelection(checked);
+    }
+
+    private void applyCountry(String c) {
+        UltraVpnService.E = c;
+        UltraVpnService.F = countryName(c);
+        try {
+            SharedPreferences.Editor ed = getSharedPreferences("MySharedPreference", 0).edit();
+            ed.putString("Country", UltraVpnService.E);
+            ed.putString("CountryLong", UltraVpnService.F);
+            ed.apply();
+        } catch (Exception ignored) {}
+        if (UltraVpnService.C) {
+            Toast.makeText(this, "Switching to " + countryName(c) + "…", Toast.LENGTH_SHORT).show();
+            try { Mobile.stop(); } catch (Throwable ignored) {}
+        }
+        refresh();
+    }
+
     private void startVpn() {
         if (UltraVpnService.G == null) UltraVpnService.G = "";
         if (UltraVpnService.H == null) UltraVpnService.H = "";
@@ -154,6 +241,7 @@ public class TvActivity extends Activity {
     }
 
     private void refresh() {
+        serverBtn.setText("Server: " + currentName() + "  \u25BE");
         boolean running = UltraVpnService.C;
         long state = 0;
         try { state = Mobile.connState(); } catch (Throwable ignored) {}
@@ -168,7 +256,7 @@ public class TvActivity extends Activity {
             status.setTextColor(Color.rgb(90, 220, 130));
             String up = null, down = null;
             try { up = Mobile.getUp(); down = Mobile.getDown(); } catch (Throwable ignored) {}
-            String srv = (UltraVpnService.F == null || UltraVpnService.F.length() == 0) ? "Automatic" : UltraVpnService.F;
+            String srv = currentName();
             detail.setText("Server: " + srv + (up != null ? "    ▲ " + up : "") + (down != null ? "    ▼ " + down : ""));
             toggle.setText("Disconnect");
             hint.setText("Press HOME and open any app. The VPN keeps running in the background.");
